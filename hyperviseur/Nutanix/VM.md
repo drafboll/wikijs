@@ -2,7 +2,7 @@
 title: Créations de VM
 description: 
 published: 1
-date: 2026-12-07T20:49:41.357Z
+date: 2026-12-07T21:02:16.968Z
 tags: 
 editor: markdown
 dateCreated: 2026-12-07T20:49:41.357Z
@@ -290,7 +290,7 @@ Dans l'installeur (Anaconda) :
 | Réseau et nom d'hôte | Carte **activée**, nom d'hôte `rocky-nuta`, IPv4 **manuel** : `192.168.50.161/24`, passerelle et DNS `192.168.50.2` |
 | Mot de passe root | Défini, connexion SSH root autorisée (lab) |
 
-> **Noter le nom de la carte réseau** affiché dans l'installeur (ex. `ens3`). Lors d'une migration vers VMware, ce nom change (ex. `ens192`) et la configuration IP peut ne plus s'appliquer.
+> Dans ce lab, la carte réseau s'appelle **`ens7`** (le nom dépend de l'emplacement PCI de la carte). Lors d'une migration vers VMware, ce nom change (souvent `ens192`) et la configuration IP peut ne plus s'appliquer.
 {.is-info}
 
 Lancer l'installation :
@@ -301,35 +301,57 @@ Redémarrer à la fin.
 
 ## 4.3 Vérifications
 
-Depuis la console ou en SSH (`ssh root@192.168.50.161`) :
+Depuis la console ou en SSH (`ssh rocky@192.168.50.161`).
+
+**Adresse IP :**
 
 ```bash
-ip a
-ping -c 3 192.168.50.2
-ping -c 3 8.8.8.8
+[rocky@rocky-nuta ~]$ ip -br a
+lo               UNKNOWN        127.0.0.1/8 ::1/128
+ens7             UP             192.168.50.161/24 fe80::1d90:2d2:af79:2352/64
 ```
 
-Drivers présents dans l'initramfs (point clé pour la migration) :
+**Connexion à Internet :**
 
 ```bash
-lsinitrd | grep -E "virtio|vmw|mpt"
+[rocky@rocky-nuta ~]$ ping -c 2 8.8.8.8
+PING 8.8.8.8 (8.8.8.8) 56(84) bytes of data.
+64 bytes from 8.8.8.8: icmp_seq=1 ttl=128 time=7.72 ms
+64 bytes from 8.8.8.8: icmp_seq=2 ttl=128 time=7.02 ms
+
+--- 8.8.8.8 ping statistics ---
+2 packets transmitted, 2 received, 0% packet loss, time 1002ms
+rtt min/avg/max/mdev = 7.022/7.372/7.722/0.350 ms
 ```
 
-![Contenu de l'initramfs : uniquement des drivers VirtIO](/nutanix/vm-25-rocky-lsinitrd.png)
+**Connexions NetworkManager :**
+
+```bash
+[rocky@rocky-nuta ~]$ nmcli con show
+NAME   UUID                                  TYPE      DEVICE
+ens7   32155c2d-7c01-3afd-b185-250c7ccdd947  ethernet  ens7
+lo     619d1bf1-e1fc-464d-a412-75871d98144d  loopback  lo
+```
+
+**Drivers présents dans l'initramfs** (point clé pour la migration) :
+
+```bash
+[rocky@rocky-nuta ~]$ sudo lsinitrd | grep -E "virtio|vmw_|mptspi|mptsas"
+-rw-r--r--   1 root  root  16676 Aug 21 02:00 usr/lib/modules/6.12.0-264.16.1.el10_3.x86_64/kernel/drivers/block/virtio_blk.ko.xz
+-rw-r--r--   1 root  root  19552 Aug 21 02:00 usr/lib/modules/6.12.0-264.16.1.el10_3.x86_64/kernel/drivers/char/virtio_console.ko.xz
+-rw-r--r--   1 root  root  56200 Aug 21 02:00 usr/lib/modules/6.12.0-264.16.1.el10_3.x86_64/kernel/drivers/net/virtio_net.ko.xz
+-rw-r--r--   1 root  root  12608 Aug 21 02:00 usr/lib/modules/6.12.0-264.16.1.el10_3.x86_64/kernel/drivers/scsi/virtio_scsi.ko.xz
+drwxr-xr-x   2 root  root      0 Aug 21 02:00 usr/lib/modules/6.12.0-264.16.1.el10_3.x86_64/kernel/drivers/virtio
+-rw-r--r--   1 root  root  22216 Aug 21 02:00 usr/lib/modules/6.12.0-264.16.1.el10_3.x86_64/kernel/drivers/virtio/virtio_mem.ko.xz
+-rwxr-xr-x   1 root  root    212 May  1  2025 var/lib/dracut/hooks/cmdline/95-parse-virtiofs.sh
+-rwxr-xr-x   1 root  root    636 May  1  2025 var/lib/dracut/hooks/pre-mount/99-mount-virtiofs.sh
+```
 
 L'initramfs (noyau `6.12.0-264.16.1.el10_3`) contient **uniquement des drivers VirtIO** : `virtio_blk`, `virtio_scsi`, `virtio_net`, `virtio_console`, `virtio_mem`. **Aucun driver VMware** (`vmw_pvscsi`, `mptspi`, `mptsas`) n'est présent.
 
-> **Conséquence pour la migration :** sur VMware, le disque est vu via un contrôleur PVSCSI ou LSI. Sans ces drivers dans l'initramfs, le système ne trouve pas son disque au démarrage (kernel panic / dracut emergency shell). Il faudra les ajouter **avant** la sauvegarde Veeam :
-> `sudo dracut --add-drivers "vmw_pvscsi mptspi mptsas" -f`
+> **Conséquence probable pour la migration :** sur VMware, le disque est vu via un contrôleur PVSCSI ou LSI. Sans ces drivers dans l'initramfs, le système risque de ne pas trouver son disque au démarrage (kernel panic / dracut emergency shell).
+> **Volontairement, rien n'est corrigé à ce stade** : le but du lab est de constater les problèmes pendant la migration, puis de trouver et documenter la solution.
 {.is-warning}
-
-### Problème rencontré : IP sur une interface `bond0` inactive
-
-![bond0 sans carrier (NO-CARRIER, DOWN)](/nutanix/vm-24-rocky-ip-bond0-down.png)
-
-Après l'installation, l'IP `192.168.50.161` était portée par une interface **`bond0`** en état `NO-CARRIER` / `DOWN` : un **bond** avait été créé dans l'installeur, sans carte réseau rattachée. Résultat : aucun accès réseau.
-
-*(correction à compléter)*
 
 ---
 
@@ -365,5 +387,5 @@ Ces VM ont été construites pour faire ressortir les problèmes classiques :
 | WS-NUTA | Drivers **VirtIO** | Sur VMware, le disque passe sur LSI SAS ou PVSCSI : risque d'écran bleu `INACCESSIBLE_BOOT_DEVICE` |
 | WS-NUTA | **IP fixe** | Une nouvelle carte réseau apparaît sur VMware, l'IP fixe est perdue |
 | Rocky-NUTA | **initramfs** | Il ne contient que les drivers VirtIO : risque de kernel panic au démarrage sur VMware |
-| Rocky-NUTA | **Nom de la carte réseau** | `ens3` devient un autre nom sur VMware, la configuration IP ne s'applique plus |
+| Rocky-NUTA | **Nom de la carte réseau** | `ens7` devient un autre nom sur VMware, la configuration IP ne s'applique plus |
 | Les deux | NGT / VirtIO | À désinstaller après migration, puis installer les VMware Tools |
